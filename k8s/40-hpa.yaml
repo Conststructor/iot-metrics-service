@@ -1,0 +1,33 @@
+# HPA масштабирование 2 -> 5 реплик при CPU > 70% (по ТЗ)
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: iot-metrics-hpa
+  namespace: iot-platform
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: iot-metrics-service
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70   # > 70% CPU -> масштабируемся
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30     # быстрая реакция на всплеск
+      policies:
+        - type: Pods
+          value: 2                       # +2 пода за раз
+          periodSeconds: 30
+    scaleDown:
+      stabilizationWindowSeconds: 120    # не дёргаемся вниз сразу
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60

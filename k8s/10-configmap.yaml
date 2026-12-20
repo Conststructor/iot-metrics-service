@@ -1,0 +1,18 @@
+# Конфигурация аналитического движка (параметры из ТЗ)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: iot-analytics-config
+  namespace: iot-platform
+data:
+  PORT: "8080"
+  # --- Аналитика (по ТЗ) ---
+  WINDOW_SIZE: "50"          # окно rolling average = 50 событий
+  ZSCORE_THRESHOLD: "2.0"    # порог аномалии
+  ANALYTICS_WORKERS: "4"     # goroutine-воркеры
+  METRICS_BUFFER: "8192"     # буфер канала метрик
+  # --- Redis ---
+  REDIS_ADDR: "redis-master.iot-platform.svc.cluster.local:6379"
+  CACHE_TTL_SEC: "300"       # TTL записи latest = 5 минут
+  HISTORY_LEN: "100"         # глубина истории на устройство
+  LOG_ANOMALIES: "true"

@@ -1,0 +1,71 @@
+# Redis упрощение без кластера/групп
+# ---------------------------------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-master
+  namespace: iot-platform
+  labels:
+    app: redis-master
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis-master
+  template:
+    metadata:
+      labels:
+        app: redis-master
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.2-alpine
+          args:
+            # настройка кэш аналитики (требование оптимизации из ТЗ)
+            # maxmemory - лимит памяти
+            - --maxmemory
+            - 256mb
+            - --maxmemory-policy
+            # allkeys-lru - вытеснение наименее используемых ключей
+            - allkeys-lru
+            - --save
+            - "60 100"
+          ports:
+            - name: redis
+              containerPort: 6379
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi     # > maxmemory + накладные расходы
+          livenessProbe:
+            tcpSocket:
+              port: redis
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-master
+  namespace: iot-platform
+spec:
+  selector:
+    app: redis-master
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis

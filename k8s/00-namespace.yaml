@@ -1,0 +1,19 @@
+# Namespace проекта + дефолтные лимиты
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: iot-platform
+  labels:
+    app.kubernetes.io/part-of: iot-metrics-service
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: iot-quota
+  namespace: iot-platform
+spec:
+  hard:
+    requests.cpu: "4"
+    requests.memory: 8Gi
+    limits.cpu: "8"
+    limits.memory: 16Gi

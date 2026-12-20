@@ -1,0 +1,232 @@
+# Prometheus конфиг и правила алертов
+# ---------------------------------------------------------------------------
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: iot-platform
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 5s
+      evaluation_interval: 5s
+
+    rule_files:
+      - /etc/prometheus/rules/*.yml
+
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets: ["alertmanager.iot-platform.svc.cluster.local:9093"]
+
+    scrape_configs:
+      # --- Go-сервис ---
+      - job_name: iot-metrics-service
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [iot-platform]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            regex: iot-metrics-service
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_ip]
+            target_label: __address__
+            replacement: "$1:8080"
+
+      # --- Сам Prometheus ---
+      - job_name: prometheus
+        static_configs:
+          - targets: ["localhost:9090"]
+
+  rules.yml: |
+    groups:
+      # Алерты аналитики > 5 аном/мин по ТЗ
+      - name: iot-anomaly-alerts
+        rules:
+          - alert: HighAnomalyRate
+            expr: increase(iot_anomalies_detected_total[1m]) > 5
+            for: 0m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Всплеск аномалий на устройстве {{ $labels.device_id }}"
+              description: "iot_anomalies_detected_total выросла более чем на 5 за минуту (device={{ $labels.device_id }})."
+
+      # Латентность деградировала
+      - name: iot-latency-alerts
+        rules:
+          - alert: HighLatencyP95
+            expr: |
+              histogram_quantile(0.95,
+                sum(rate(iot_metric_processing_seconds_bucket[2m])) by (le)
+              ) > 0.05
+            for: 1m
+            labels:
+              severity: warning
+            annotations:
+              summary: "p95 латентность обработки > 50 мс"
+
+      # Потери метрик из-за переполнения канала
+      - name: iot-backpressure-alerts
+        rules:
+          - alert: MetricsDropping
+            expr: rate(iot_metrics_dropped_total[1m]) > 10
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Канал аналитики переполняется — метрики дропаются"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alertmanager-config
+  namespace: iot-platform
+data:
+  alertmanager.yml: |
+    route:
+      receiver: default
+      group_by: [alertname, device_id]
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 10m
+    receivers:
+      - name: default
+        webhook_configs:
+          - url: http://localhost:5001/alerts   # заглушка-приёмник
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: iot-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+    spec:
+      serviceAccountName: prometheus
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v2.51.0
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.retention.time=6h
+            - --web.enable-lifecycle
+          ports:
+            - containerPort: 9090
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+            - name: rules
+              mountPath: /etc/prometheus/rules
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits:   {cpu: "1",  memory: 1Gi}
+      volumes:
+        - name: config
+          configMap:
+            name: prometheus-config
+        - name: rules
+          configMap:
+            name: prometheus-config
+            items:
+              - key: rules.yml
+                path: rules.yml
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: iot-platform
+---
+# права для prometheus на kubernetes_sd (обнаружение подов)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: prometheus-sd
+rules:
+  - apiGroups: [""]
+    resources: [nodes, endpoints, pods, services]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: prometheus-sd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: prometheus-sd
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: iot-platform
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: iot-platform
+spec:
+  selector:
+    app: prometheus
+  ports:
+    - port: 9090
+      targetPort: 9090
+---
+# --- Alertmanager ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alertmanager
+  namespace: iot-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: alertmanager
+  template:
+    metadata:
+      labels:
+        app: alertmanager
+    spec:
+      containers:
+        - name: alertmanager
+          image: prom/alertmanager:v0.27.0
+          args:
+            - --config.file=/etc/alertmanager/alertmanager.yml
+          ports:
+            - containerPort: 9093
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/alertmanager
+      volumes:
+        - name: config
+          configMap:
+            name: alertmanager-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alertmanager
+  namespace: iot-platform
+spec:
+  selector:
+    app: alertmanager
+  ports:
+    - port: 9093
+      targetPort: 9093
